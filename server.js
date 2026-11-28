@@ -1,0 +1,764 @@
+'use strict';
+/**
+ * Nana's Corner Manager — local dashboard server.
+ *
+ * Zero external dependencies: Node.js built-ins only (http, fs, path).
+ * Data lives in data/bookings.json and data/orders.json.
+ *
+ * Run:  node server.js        (or PORT=4000 node server.js)
+ * Then: open http://localhost:3000
+ */
+
+const http = require('http');
+const fs = require('fs');
+const path = require('path');
+const { exec } = require('child_process');
+
+const PORT = parseInt(process.env.PORT || '3000', 10);
+const ROOT = __dirname;
+const PUBLIC_DIR = path.join(ROOT, 'public');
+const DATA_DIR = path.join(ROOT, 'data');
+const BOOKINGS_FILE = path.join(DATA_DIR, 'bookings.json');
+const ORDERS_FILE = path.join(DATA_DIR, 'orders.json');
+
+const BOOKING_STATUSES = ['New', 'Confirmed', 'Completed', 'Declined'];
+const ORDER_STATUSES = ['Needed', 'Ordered', 'Received'];
+
+const MAX_JSON_BODY = 1024 * 1024; // 1 MB
+const MAX_CSV_BODY = 5 * 1024 * 1024; // 5 MB
+
+// ---------------------------------------------------------------------------
+// Data store (JSON files, atomic writes)
+// ---------------------------------------------------------------------------
+
+function ensureDataFiles() {
+  try { fs.mkdirSync(DATA_DIR, { recursive: true }); } catch (_) { /* ignore */ }
+  for (const file of [BOOKINGS_FILE, ORDERS_FILE]) {
+    if (!fs.existsSync(file)) {
+      try { fs.writeFileSync(file, '[]\n', 'utf8'); } catch (_) { /* ignore */ }
+    }
+  }
+}
+
+function loadCollection(file) {
+  try {
+    const raw = fs.readFileSync(file, 'utf8');
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed : [];
+  } catch (_) {
+    return [];
+  }
+}
+
+/** Atomic write: write a temp file in the same directory, then rename. */
+function saveCollection(file, items) {
+  const tmp = file + '.tmp-' + process.pid + '-' + Date.now();
+  fs.writeFileSync(tmp, JSON.stringify(items, null, 2) + '\n', 'utf8');
+  fs.renameSync(tmp, file);
+}
+
+function newId(prefix) {
+  return prefix + '_' + Date.now().toString(36) +
+    Math.random().toString(36).slice(2, 8);
+}
+
+function uniqueId(prefix, items) {
+  let id = newId(prefix);
+  let guard = 0;
+  while (items.some((x) => x.id === id) && guard < 10) {
+    id = newId(prefix);
+    guard += 1;
+  }
+  return id;
+}
+
+// ---------------------------------------------------------------------------
+// Validation helpers
+// ---------------------------------------------------------------------------
+
+function isValidDateString(s) {
+  if (typeof s !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(s)) return false;
+  const d = new Date(s + 'T00:00:00Z');
+  return !Number.isNaN(d.getTime()) && d.toISOString().slice(0, 10) === s;
+}
+
+function isValidEmail(s) {
+  return typeof s === 'string' && /^\S+@\S+\.\S+$/.test(s);
+}
+
+function asCleanString(v, maxLen) {
+  if (v === undefined || v === null) return '';
+  const s = String(v).trim();
+  return s.slice(0, maxLen || 2000);
+}
+
+function asNonNegativeNumber(v) {
+  const n = Number(v);
+  return Number.isFinite(n) && n >= 0 ? n : null;
+}
+
+function asNonNegativeInt(v) {
+  const n = Number(v);
+  return Number.isInteger(n) && n >= 0 ? n : null;
+}
+
+/** Normalize a date from the sheet/CSV into YYYY-MM-DD, or '' if unknown. */
+function normalizeDate(value) {
+  if (value === undefined || value === null) return '';
+  const s = String(value).trim();
+  if (!s) return '';
+  if (isValidDateString(s)) return s;
+  const mdy = s.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})$/);
+  if (mdy) {
+    const iso = mdy[3] + '-' + mdy[1].padStart(2, '0') + '-' + mdy[2].padStart(2, '0');
+    return isValidDateString(iso) ? iso : '';
+  }
+  const parsed = new Date(s);
+  if (!Number.isNaN(parsed.getTime())) {
+    const y = parsed.getFullYear();
+    const m = String(parsed.getMonth() + 1).padStart(2, '0');
+    const d = String(parsed.getDate()).padStart(2, '0');
+    const iso = y + '-' + m + '-' + d;
+    return isValidDateString(iso) ? iso : '';
+  }
+  return '';
+}
+
+function validateBookingFields(body, isCreate) {
+  const errors = [];
+  const out = {};
+
+  if (body.status !== undefined) {
+    if (!BOOKING_STATUSES.includes(body.status)) {
+      errors.push('status must be one of: ' + BOOKING_STATUSES.join(', '));
+    } else {
+      out.status = body.status;
+    }
+  }
+  if (body.offering !== undefined) out.offering = asCleanString(body.offering, 200);
+  if (body.preferredDate !== undefined) {
+    const d = normalizeDate(body.preferredDate);
+    if (!d && String(body.preferredDate || '').trim() !== '') {
+      errors.push('preferredDate is not a valid date');
+    } else {
+      out.preferredDate = d;
+    }
+  }
+  if (body.backupDate !== undefined) {
+    const d = normalizeDate(body.backupDate);
+    if (!d && String(body.backupDate || '').trim() !== '') {
+      errors.push('backupDate is not a valid date');
+    } else {
+      out.backupDate = d;
+    }
+  }
+  if (body.timeOfDay !== undefined) out.timeOfDay = asCleanString(body.timeOfDay, 100);
+  if (body.people !== undefined) {
+    if (body.people === '' || body.people === null) {
+      out.people = '';
+    } else {
+      const n = asNonNegativeInt(body.people);
+      if (n === null) errors.push('people must be a whole number of 0 or more');
+      else out.people = n;
+    }
+  }
+  if (body.name !== undefined) out.name = asCleanString(body.name, 200);
+  if (body.email !== undefined) {
+    const e = asCleanString(body.email, 200);
+    if (e !== '' && !isValidEmail(e)) errors.push('email does not look valid');
+    else out.email = e;
+  }
+  if (body.phone !== undefined) out.phone = asCleanString(body.phone, 100);
+  if (body.notes !== undefined) out.notes = asCleanString(body.notes, 5000);
+  if (body.received !== undefined) {
+    const d = normalizeDate(body.received);
+    out.received = d;
+  }
+  if (body.vendorNotes !== undefined) out.vendorNotes = asCleanString(body.vendorNotes, 5000);
+  if (body.internalNotes !== undefined) out.internalNotes = asCleanString(body.internalNotes, 5000);
+
+  if (body.checklist !== undefined) {
+    if (!Array.isArray(body.checklist)) {
+      errors.push('checklist must be an array');
+    } else {
+      out.checklist = body.checklist.map((t) => ({
+        id: typeof t.id === 'string' ? t.id : newId('t'),
+        text: asCleanString(t.text, 500),
+        done: t.done === true,
+      })).filter((t) => t.text !== '');
+    }
+  }
+  if (body.inventory !== undefined) {
+    if (!Array.isArray(body.inventory)) {
+      errors.push('inventory must be an array');
+    } else {
+      const bad = body.inventory.some((it) => {
+        if (it.quantity === '' || it.quantity === null || it.quantity === undefined) return false;
+        return asNonNegativeInt(it.quantity) === null;
+      });
+      if (bad) {
+        errors.push('inventory quantities must be whole numbers of 0 or more');
+      } else {
+        out.inventory = body.inventory.map((it) => ({
+          id: typeof it.id === 'string' ? it.id : newId('i'),
+          item: asCleanString(it.item, 300),
+          quantity: (it.quantity === '' || it.quantity === null || it.quantity === undefined)
+            ? '' : asNonNegativeInt(it.quantity),
+          done: it.done === true,
+        })).filter((it) => it.item !== '');
+      }
+    }
+  }
+  if (body.costs !== undefined) {
+    if (typeof body.costs !== 'object' || body.costs === null || Array.isArray(body.costs)) {
+      errors.push('costs must be an object');
+    } else {
+      const costs = {};
+      let badCost = false;
+      for (const key of ['estimated', 'deposit', 'paid']) {
+        if (body.costs[key] !== undefined) {
+          if (body.costs[key] === '' || body.costs[key] === null) {
+            costs[key] = 0;
+          } else {
+            const n = asNonNegativeNumber(body.costs[key]);
+            if (n === null) badCost = true;
+            else costs[key] = n;
+          }
+        }
+      }
+      if (badCost) errors.push('costs must be numbers of 0 or more');
+      else out.costs = costs;
+    }
+  }
+
+  if (isCreate) {
+    if (!out.name) errors.push('name is required');
+    if (!out.preferredDate) errors.push('preferredDate is required');
+  }
+  return { errors, fields: out };
+}
+
+function validateOrderFields(body, isCreate) {
+  const errors = [];
+  const out = {};
+  if (body.item !== undefined) out.item = asCleanString(body.item, 300);
+  if (body.vendor !== undefined) out.vendor = asCleanString(body.vendor, 200);
+  if (body.quantity !== undefined) {
+    if (body.quantity === '' || body.quantity === null) {
+      out.quantity = '';
+    } else {
+      const n = asNonNegativeInt(body.quantity);
+      if (n === null) errors.push('quantity must be a whole number of 0 or more');
+      else out.quantity = n;
+    }
+  }
+  if (body.cost !== undefined) {
+    if (body.cost === '' || body.cost === null) {
+      out.cost = 0;
+    } else {
+      const n = asNonNegativeNumber(body.cost);
+      if (n === null) errors.push('cost must be a number of 0 or more');
+      else out.cost = n;
+    }
+  }
+  if (body.status !== undefined) {
+    if (!ORDER_STATUSES.includes(body.status)) {
+      errors.push('status must be one of: ' + ORDER_STATUSES.join(', '));
+    } else {
+      out.status = body.status;
+    }
+  }
+  if (body.dueDate !== undefined) {
+    const d = normalizeDate(body.dueDate);
+    if (!d && String(body.dueDate || '').trim() !== '') {
+      errors.push('dueDate is not a valid date');
+    } else {
+      out.dueDate = d;
+    }
+  }
+  if (body.bookingId !== undefined) out.bookingId = asCleanString(body.bookingId, 100);
+  if (body.notes !== undefined) out.notes = asCleanString(body.notes, 5000);
+  if (isCreate && !out.item) errors.push('item is required');
+  return { errors, fields: out };
+}
+
+// ---------------------------------------------------------------------------
+// CSV import
+// ---------------------------------------------------------------------------
+
+/** Minimal CSV parser: handles quoted fields, doubled quotes, CRLF. */
+function parseCsv(text) {
+  const rows = [];
+  let row = [];
+  let field = '';
+  let inQuotes = false;
+  for (let i = 0; i < text.length; i += 1) {
+    const ch = text[i];
+    if (inQuotes) {
+      if (ch === '"') {
+        if (text[i + 1] === '"') { field += '"'; i += 1; }
+        else { inQuotes = false; }
+      } else {
+        field += ch;
+      }
+    } else if (ch === '"') {
+      inQuotes = true;
+    } else if (ch === ',') {
+      row.push(field);
+      field = '';
+    } else if (ch === '\n' || ch === '\r') {
+      if (ch === '\r' && text[i + 1] === '\n') i += 1;
+      row.push(field);
+      field = '';
+      rows.push(row);
+      row = [];
+    } else {
+      field += ch;
+    }
+  }
+  if (field !== '' || row.length > 0) {
+    row.push(field);
+    rows.push(row);
+  }
+  return rows.filter((r) => r.some((c) => String(c).trim() !== ''));
+}
+
+const CSV_COLUMNS = [
+  'Received', 'Status', 'Offering', 'Preferred date', 'Backup date',
+  'Time of day', 'People', 'Name', 'Email', 'Phone', 'Notes',
+];
+
+function importCsv(text, existing) {
+  const rows = parseCsv(text);
+  const result = { imported: 0, skipped: 0, errors: [] };
+  if (rows.length === 0) {
+    result.errors.push('No rows found in the CSV.');
+    return result;
+  }
+  const header = rows[0].map((h) => String(h).trim());
+  const idx = {};
+  for (const col of CSV_COLUMNS) {
+    const at = header.findIndex((h) => h.toLowerCase() === col.toLowerCase());
+    if (at === -1) {
+      result.errors.push('Missing column: ' + col);
+      return result;
+    }
+    idx[col] = at;
+  }
+  const seen = new Set(existing.map((b) => (
+    String(b.email || '').toLowerCase() + '|' + String(b.preferredDate || '')
+  )));
+  for (let r = 1; r < rows.length; r += 1) {
+    const row = rows[r];
+    const get = (col) => (row[idx[col]] === undefined ? '' : String(row[idx[col]]).trim());
+    const preferredDate = normalizeDate(get('Preferred date'));
+    const name = get('Name');
+    const email = get('Email');
+    if (!name || !preferredDate) {
+      result.skipped += 1;
+      result.errors.push('Row ' + (r + 1) + ': skipped (needs a Name and a valid Preferred date).');
+      continue;
+    }
+    const key = email.toLowerCase() + '|' + preferredDate;
+    if (seen.has(key)) {
+      result.skipped += 1;
+      continue;
+    }
+    let status = get('Status');
+    if (!BOOKING_STATUSES.includes(status)) status = 'New';
+    const peopleRaw = get('People');
+    const people = peopleRaw === '' ? '' : asNonNegativeInt(peopleRaw);
+    const booking = {
+      id: uniqueId('b', existing),
+      received: normalizeDate(get('Received')),
+      status,
+      offering: get('Offering'),
+      preferredDate,
+      backupDate: normalizeDate(get('Backup date')),
+      timeOfDay: get('Time of day'),
+      people: people === null ? '' : people,
+      name,
+      email,
+      phone: get('Phone'),
+      notes: get('Notes'),
+      checklist: [],
+      inventory: [],
+      costs: { estimated: 0, deposit: 0, paid: 0 },
+      vendorNotes: '',
+      internalNotes: '',
+    };
+    existing.push(booking);
+    seen.add(key);
+    result.imported += 1;
+  }
+  return result;
+}
+
+// ---------------------------------------------------------------------------
+// HTTP helpers
+// ---------------------------------------------------------------------------
+
+const MIME = {
+  '.html': 'text/html; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.js': 'text/javascript; charset=utf-8',
+  '.json': 'application/json; charset=utf-8',
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.webp': 'image/webp',
+  '.svg': 'image/svg+xml',
+};
+
+function sendJson(res, status, obj) {
+  const body = JSON.stringify(obj);
+  res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8' });
+  res.end(body);
+}
+
+function sendError(res, status, message) {
+  sendJson(res, status, { error: message });
+}
+
+function readBody(req, maxBytes) {
+  return new Promise((resolve, reject) => {
+    const chunks = [];
+    let total = 0;
+    let tooBig = false;
+    req.on('data', (chunk) => {
+      total += chunk.length;
+      if (total > maxBytes) { tooBig = true; return; }
+      chunks.push(chunk);
+    });
+    req.on('end', () => {
+      if (tooBig) reject(new Error('Request body too large'));
+      else resolve(Buffer.concat(chunks).toString('utf8'));
+    });
+    req.on('error', reject);
+  });
+}
+
+function serveStatic(req, res, urlPath) {
+  let rel = urlPath === '/' ? 'index.html' : urlPath.replace(/^\/+/, '');
+  rel = decodeURIComponent(rel);
+  if (rel.includes('..') || rel.includes('\0')) {
+    sendError(res, 400, 'Bad path');
+    return;
+  }
+  const file = path.join(PUBLIC_DIR, rel);
+  if (!file.startsWith(PUBLIC_DIR)) {
+    sendError(res, 400, 'Bad path');
+    return;
+  }
+  fs.readFile(file, (err, data) => {
+    if (err) {
+      sendError(res, 404, 'Not found');
+      return;
+    }
+    const ext = path.extname(file).toLowerCase();
+    res.writeHead(200, { 'Content-Type': MIME[ext] || 'application/octet-stream' });
+    res.end(data);
+  });
+}
+
+// ---------------------------------------------------------------------------
+// API routes
+// ---------------------------------------------------------------------------
+
+async function handleApi(req, res, segments) {
+  const resource = segments[1];
+  const id = segments[2] ? decodeURIComponent(segments[2]) : null;
+
+  // --- Bookings ------------------------------------------------------------
+  if (resource === 'bookings') {
+    if (req.method === 'GET' && !id) {
+      const all = loadCollection(BOOKINGS_FILE);
+      const url = new URL(req.url, 'http://localhost');
+      const status = url.searchParams.get('status');
+      const q = (url.searchParams.get('q') || '').toLowerCase();
+      const offering = url.searchParams.get('offering');
+      let out = all;
+      if (status) out = out.filter((b) => b.status === status);
+      if (offering) out = out.filter((b) => b.offering === offering);
+      if (q) {
+        out = out.filter((b) => [b.name, b.email, b.phone, b.offering, b.notes]
+          .some((v) => String(v || '').toLowerCase().includes(q)));
+      }
+      out = out.slice().sort((a, b) => String(a.preferredDate || '').localeCompare(String(b.preferredDate || '')));
+      sendJson(res, 200, out);
+      return;
+    }
+    if (req.method === 'GET' && id) {
+      const found = loadCollection(BOOKINGS_FILE).find((b) => b.id === id);
+      if (!found) { sendError(res, 404, 'Booking not found'); return; }
+      sendJson(res, 200, found);
+      return;
+    }
+    if (req.method === 'POST' && !id) {
+      let body;
+      try {
+        body = JSON.parse(await readBody(req, MAX_JSON_BODY));
+      } catch (_) {
+        sendError(res, 400, 'Invalid JSON body');
+        return;
+      }
+      if (typeof body !== 'object' || body === null || Array.isArray(body)) {
+        sendError(res, 400, 'Body must be a JSON object');
+        return;
+      }
+      const { errors, fields } = validateBookingFields(body, true);
+      if (errors.length) { sendJson(res, 400, { error: errors.join('; ') }); return; }
+      const all = loadCollection(BOOKINGS_FILE);
+      const booking = Object.assign({
+        id: uniqueId('b', all),
+        received: new Date().toISOString().slice(0, 10),
+        status: 'New',
+        offering: '',
+        backupDate: '',
+        timeOfDay: '',
+        people: '',
+        email: '',
+        phone: '',
+        notes: '',
+        checklist: [],
+        inventory: [],
+        costs: { estimated: 0, deposit: 0, paid: 0 },
+        vendorNotes: '',
+        internalNotes: '',
+      }, fields);
+      all.push(booking);
+      try {
+        saveCollection(BOOKINGS_FILE, all);
+      } catch (e) {
+        sendError(res, 500, 'Could not save booking');
+        return;
+      }
+      sendJson(res, 201, booking);
+      return;
+    }
+    if (req.method === 'PUT' && id) {
+      let body;
+      try {
+        body = JSON.parse(await readBody(req, MAX_JSON_BODY));
+      } catch (_) {
+        sendError(res, 400, 'Invalid JSON body');
+        return;
+      }
+      if (typeof body !== 'object' || body === null || Array.isArray(body)) {
+        sendError(res, 400, 'Body must be a JSON object');
+        return;
+      }
+      const { errors, fields } = validateBookingFields(body, false);
+      if (errors.length) { sendJson(res, 400, { error: errors.join('; ') }); return; }
+      const all = loadCollection(BOOKINGS_FILE);
+      const idx = all.findIndex((b) => b.id === id);
+      if (idx === -1) { sendError(res, 404, 'Booking not found'); return; }
+      const merged = Object.assign({}, all[idx], fields);
+      if (fields.costs) {
+        merged.costs = Object.assign({}, all[idx].costs || {}, fields.costs);
+      }
+      all[idx] = merged;
+      try {
+        saveCollection(BOOKINGS_FILE, all);
+      } catch (e) {
+        sendError(res, 500, 'Could not save booking');
+        return;
+      }
+      sendJson(res, 200, merged);
+      return;
+    }
+    if (req.method === 'DELETE' && id) {
+      const all = loadCollection(BOOKINGS_FILE);
+      const idx = all.findIndex((b) => b.id === id);
+      if (idx === -1) { sendError(res, 404, 'Booking not found'); return; }
+      all.splice(idx, 1);
+      try {
+        saveCollection(BOOKINGS_FILE, all);
+      } catch (e) {
+        sendError(res, 500, 'Could not save booking');
+        return;
+      }
+      sendJson(res, 200, { deleted: true });
+      return;
+    }
+    sendError(res, 405, 'Method not allowed');
+    return;
+  }
+
+  // --- Orders --------------------------------------------------------------
+  if (resource === 'orders') {
+    if (req.method === 'GET' && !id) {
+      const all = loadCollection(ORDERS_FILE);
+      const url = new URL(req.url, 'http://localhost');
+      const status = url.searchParams.get('status');
+      const bookingId = url.searchParams.get('bookingId');
+      let out = all;
+      if (status) out = out.filter((o) => o.status === status);
+      if (bookingId) out = out.filter((o) => o.bookingId === bookingId);
+      out = out.slice().sort((a, b) => String(a.dueDate || '').localeCompare(String(b.dueDate || '')));
+      sendJson(res, 200, out);
+      return;
+    }
+    if (req.method === 'POST' && !id) {
+      let body;
+      try {
+        body = JSON.parse(await readBody(req, MAX_JSON_BODY));
+      } catch (_) {
+        sendError(res, 400, 'Invalid JSON body');
+        return;
+      }
+      if (typeof body !== 'object' || body === null || Array.isArray(body)) {
+        sendError(res, 400, 'Body must be a JSON object');
+        return;
+      }
+      const { errors, fields } = validateOrderFields(body, true);
+      if (errors.length) { sendJson(res, 400, { error: errors.join('; ') }); return; }
+      const all = loadCollection(ORDERS_FILE);
+      const order = Object.assign({
+        id: uniqueId('o', all),
+        vendor: '',
+        quantity: '',
+        cost: 0,
+        status: 'Needed',
+        dueDate: '',
+        bookingId: '',
+        notes: '',
+      }, fields);
+      all.push(order);
+      try {
+        saveCollection(ORDERS_FILE, all);
+      } catch (e) {
+        sendError(res, 500, 'Could not save order');
+        return;
+      }
+      sendJson(res, 201, order);
+      return;
+    }
+    if (req.method === 'PUT' && id) {
+      let body;
+      try {
+        body = JSON.parse(await readBody(req, MAX_JSON_BODY));
+      } catch (_) {
+        sendError(res, 400, 'Invalid JSON body');
+        return;
+      }
+      if (typeof body !== 'object' || body === null || Array.isArray(body)) {
+        sendError(res, 400, 'Body must be a JSON object');
+        return;
+      }
+      const { errors, fields } = validateOrderFields(body, false);
+      if (errors.length) { sendJson(res, 400, { error: errors.join('; ') }); return; }
+      const all = loadCollection(ORDERS_FILE);
+      const idx = all.findIndex((o) => o.id === id);
+      if (idx === -1) { sendError(res, 404, 'Order not found'); return; }
+      const merged = Object.assign({}, all[idx], fields);
+      all[idx] = merged;
+      try {
+        saveCollection(ORDERS_FILE, all);
+      } catch (e) {
+        sendError(res, 500, 'Could not save order');
+        return;
+      }
+      sendJson(res, 200, merged);
+      return;
+    }
+    if (req.method === 'DELETE' && id) {
+      const all = loadCollection(ORDERS_FILE);
+      const idx = all.findIndex((o) => o.id === id);
+      if (idx === -1) { sendError(res, 404, 'Order not found'); return; }
+      all.splice(idx, 1);
+      try {
+        saveCollection(ORDERS_FILE, all);
+      } catch (e) {
+        sendError(res, 500, 'Could not save order');
+        return;
+      }
+      sendJson(res, 200, { deleted: true });
+      return;
+    }
+    sendError(res, 405, 'Method not allowed');
+    return;
+  }
+
+  // --- CSV import ------------------------------------------------------------
+  if (resource === 'import' && req.method === 'POST' && !id) {
+    let text;
+    try {
+      text = await readBody(req, MAX_CSV_BODY);
+    } catch (e) {
+      sendError(res, 400, e.message || 'Could not read CSV body');
+      return;
+    }
+    if (!text || !text.trim()) {
+      sendError(res, 400, 'Empty CSV body');
+      return;
+    }
+    const all = loadCollection(BOOKINGS_FILE);
+    const result = importCsv(text, all);
+    if (result.imported > 0) {
+      try {
+        saveCollection(BOOKINGS_FILE, all);
+      } catch (e) {
+        sendError(res, 500, 'Import parsed but could not save bookings');
+        return;
+      }
+    }
+    if (result.imported === 0 && result.errors.length) {
+      sendJson(res, 400, result);
+      return;
+    }
+    sendJson(res, 200, result);
+    return;
+  }
+
+  sendError(res, 404, 'Unknown API route');
+}
+
+// ---------------------------------------------------------------------------
+// Server
+// ---------------------------------------------------------------------------
+
+ensureDataFiles();
+
+const server = http.createServer((req, res) => {
+  try {
+    const url = new URL(req.url, 'http://localhost');
+    const segments = url.pathname.split('/').filter(Boolean);
+    if (segments[0] === 'api') {
+      handleApi(req, res, segments).catch((e) => {
+        try { sendError(res, 500, 'Server error'); } catch (_) { /* ignore */ }
+      });
+      return;
+    }
+    if (req.method !== 'GET') {
+      sendError(res, 405, 'Method not allowed');
+      return;
+    }
+    serveStatic(req, res, url.pathname);
+  } catch (e) {
+    try { sendError(res, 500, 'Server error'); } catch (_) { /* ignore */ }
+  }
+});
+
+server.listen(PORT, () => {
+  const url = 'http://localhost:' + PORT;
+  console.log("Nana's Corner Manager running at " + url);
+  console.log('Press Ctrl+C to stop.');
+  // Best-effort: open the dashboard in the default browser. Never fatal.
+  try {
+    const cmd = process.platform === 'darwin'
+      ? 'open "' + url + '"'
+      : process.platform === 'win32'
+        ? 'start "" "' + url + '"'
+        : 'xdg-open "' + url + '"';
+    exec(cmd, () => { /* ignore errors: no browser, headless, etc. */ });
+  } catch (_) { /* ignore */ }
+});
+
+server.on('error', (err) => {
+  if (err && err.code === 'EADDRINUSE') {
+    console.error('Port ' + PORT + ' is already in use. Try PORT=<another> node server.js');
+  } else {
+    console.error('Server error:', err && err.message ? err.message : err);
+  }
+  process.exit(1);
+});

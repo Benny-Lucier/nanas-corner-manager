@@ -1,0 +1,38 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Nana's Corner Manager</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:wght@600;700&family=Gochi+Hand&family=Nunito+Sans:wght@400;600;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+<header class="nav">
+  <div class="wrap">
+    <a class="logo" href="#/">Nana's Corner <span>Manager</span></a>
+    <nav>
+      <ul class="nav-links">
+        <li><a href="#/" data-nav="calendar">Calendar</a></li>
+        <li><a href="#/bookings" data-nav="bookings">Bookings</a></li>
+        <li><a href="#/orders" data-nav="orders">Orders</a></li>
+        <li><a href="#/bookings/new" data-nav="new">+ New Booking</a></li>
+      </ul>
+    </nav>
+  </div>
+</header>
+<main>
+  <div class="wrap" id="app">
+    <p class="empty">Loading…</p>
+  </div>
+</main>
+<footer>
+  <div class="wrap">
+    Nana's Corner Manager — runs on your computer. Your bookings and orders are stored in the <code>data</code> folder next to the app.
+  </div>
+</footer>
+<script src="/app.js"></script>
+</body>
+</html>
