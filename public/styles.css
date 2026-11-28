@@ -373,3 +373,10 @@ footer { padding: 2rem 0; text-align: center; color: var(--ink-soft); font-size:
   table.data { font-size: 0.88rem; }
   .hide-sm { display: none; }
 }
+
+/* Google Sheet sync card */
+#sync-settings { margin-top: 1rem; }
+#sync-settings summary { cursor: pointer; font-weight: 700; margin-bottom: 0.75rem; }
+#sync-settings .field { margin-bottom: 0.9rem; }
+#sync-settings .field p { margin: 0.2rem 0 0.5rem; }
+#sync-settings input { width: 100%; margin-top: 0.4rem; }

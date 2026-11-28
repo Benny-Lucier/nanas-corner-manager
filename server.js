@@ -13,6 +13,7 @@ const http = require('http');
 const fs = require('fs');
 const path = require('path');
 const { exec } = require('child_process');
+const crypto = require('crypto');
 
 const PORT = parseInt(process.env.PORT || '3000', 10);
 // Only this computer can open the dashboard, unless HOST is set: HOST=0.0.0.0
@@ -20,7 +21,8 @@ const PORT = parseInt(process.env.PORT || '3000', 10);
 const HOST = process.env.HOST || '127.0.0.1';
 const ROOT = __dirname;
 const PUBLIC_DIR = path.join(ROOT, 'public');
-const DATA_DIR = path.join(ROOT, 'data');
+// The desktop app keeps data in Documents (see electron/main.js); `node server.js` uses ./data.
+const DATA_DIR = process.env.NCM_DATA_DIR || path.join(ROOT, 'data');
 const BOOKINGS_FILE = path.join(DATA_DIR, 'bookings.json');
 const ORDERS_FILE = path.join(DATA_DIR, 'orders.json');
 
@@ -348,53 +350,170 @@ function importCsv(text, existing) {
     }
     idx[col] = at;
   }
-  const seen = new Set(existing.map((b) => (
-    String(b.email || '').toLowerCase() + '|' + String(b.preferredDate || '')
-  )));
+  const seen = seenKeys(existing);
   for (let r = 1; r < rows.length; r += 1) {
     const row = rows[r];
     const get = (col) => (row[idx[col]] === undefined ? '' : String(row[idx[col]]).trim());
-    const preferredDate = normalizeDate(get('Preferred date'));
-    const name = get('Name');
-    const email = get('Email');
-    if (!name || !preferredDate) {
-      result.skipped += 1;
-      result.errors.push('Row ' + (r + 1) + ': skipped (needs a Name and a valid Preferred date).');
-      continue;
-    }
-    const key = email.toLowerCase() + '|' + preferredDate;
-    if (seen.has(key)) {
-      result.skipped += 1;
-      continue;
-    }
-    let status = get('Status');
-    if (!BOOKING_STATUSES.includes(status)) status = 'New';
-    const peopleRaw = get('People');
-    const people = peopleRaw === '' ? '' : asNonNegativeInt(peopleRaw);
-    const booking = {
-      id: uniqueId('b', existing),
-      received: normalizeDate(get('Received')),
-      status,
+    importRecord({
+      received: get('Received'),
+      status: get('Status'),
       offering: get('Offering'),
-      preferredDate,
-      backupDate: normalizeDate(get('Backup date')),
+      preferredDate: get('Preferred date'),
+      backupDate: get('Backup date'),
       timeOfDay: get('Time of day'),
-      people: people === null ? '' : people,
-      name,
-      email,
+      people: get('People'),
+      name: get('Name'),
+      email: get('Email'),
       phone: get('Phone'),
       notes: get('Notes'),
-      checklist: [],
-      inventory: [],
-      costs: { estimated: 0, deposit: 0, paid: 0 },
-      vendorNotes: '',
-      internalNotes: '',
-    };
-    existing.push(booking);
-    seen.add(key);
-    result.imported += 1;
+    }, existing, seen, result, 'Row ' + (r + 1));
   }
   return result;
+}
+
+/** Duplicate check shared by CSV import and Google Sheet sync: same email + preferred date. */
+function seenKeys(existing) {
+  return new Set(existing.map((b) => (
+    String(b.email || '').toLowerCase() + '|' + String(b.preferredDate || '')
+  )));
+}
+
+/** Adds one booking from the sheet (raw strings) unless it's invalid or already there. */
+function importRecord(rec, existing, seen, result, label) {
+  const s = (k) => String(rec[k] === undefined || rec[k] === null ? '' : rec[k]).trim();
+  const preferredDate = normalizeDate(s('preferredDate'));
+  const name = s('name');
+  const email = s('email');
+  if (!name || !preferredDate) {
+    result.skipped += 1;
+    result.errors.push(label + ': skipped (needs a Name and a valid Preferred date).');
+    return;
+  }
+  const key = email.toLowerCase() + '|' + preferredDate;
+  if (seen.has(key)) {
+    result.skipped += 1;
+    return;
+  }
+  let status = s('status');
+  if (!BOOKING_STATUSES.includes(status)) status = 'New';
+  const peopleRaw = s('people');
+  const people = peopleRaw === '' ? '' : asNonNegativeInt(peopleRaw);
+  existing.push({
+    id: uniqueId('b', existing),
+    received: normalizeDate(s('received')),
+    status,
+    offering: asCleanString(s('offering'), 200),
+    preferredDate,
+    backupDate: normalizeDate(s('backupDate')),
+    timeOfDay: asCleanString(s('timeOfDay'), 100),
+    people: people === null ? '' : people,
+    name: asCleanString(name, 200),
+    email: asCleanString(email, 200),
+    phone: asCleanString(s('phone'), 100),
+    notes: asCleanString(s('notes'), 5000),
+    checklist: [],
+    inventory: [],
+    costs: { estimated: 0, deposit: 0, paid: 0 },
+    vendorNotes: '',
+    internalNotes: '',
+  });
+  seen.add(key);
+  result.imported += 1;
+}
+
+// ---------------------------------------------------------------------------
+// Google Sheet sync
+//
+// Pulls bookings from the website's Apps Script (action=list, passcode in
+// BOARD_KEY) and adds any new ones. One-way: it never changes or deletes
+// bookings already in the app, so your planning edits are safe.
+// Settings (script URL + passcode) live in data/sync.json on this computer.
+// ---------------------------------------------------------------------------
+
+const SYNC_FILE = path.join(DATA_DIR, 'sync.json');
+const SYNC_EVERY_MS = 5 * 60 * 1000;
+const syncState = { running: false, lastSync: null, lastResult: null, lastError: null };
+
+function loadSyncSettings() {
+  try {
+    const s = JSON.parse(fs.readFileSync(SYNC_FILE, 'utf8'));
+    return { endpoint: String(s.endpoint || ''), key: String(s.key || '') };
+  } catch (_) {
+    return { endpoint: '', key: '' };
+  }
+}
+
+function saveSyncSettings(settings) {
+  const tmp = SYNC_FILE + '.tmp-' + process.pid + '-' + Date.now();
+  fs.writeFileSync(tmp, JSON.stringify(settings, null, 2) + '\n', 'utf8');
+  fs.renameSync(tmp, SYNC_FILE);
+}
+
+function isScriptUrl(u) {
+  return /^https:\/\/script\.google\.com\/macros\/s\/[\w-]+\/exec$/.test(u);
+}
+
+async function syncNow() {
+  const settings = loadSyncSettings();
+  if (!settings.endpoint || !settings.key) {
+    syncState.lastError = 'Not set up yet: add the script URL and passcode.';
+    return syncState;
+  }
+  if (syncState.running) return syncState;
+  syncState.running = true;
+  try {
+    const res = await fetch(settings.endpoint, {
+      method: 'POST',
+      body: new URLSearchParams({ action: 'list', key: settings.key }),
+      signal: AbortSignal.timeout(30000),
+    });
+    const text = await res.text();
+    let reply;
+    try { reply = JSON.parse(text); } catch (_) {
+      throw new Error(/<html/i.test(text)
+        ? 'Google asked for a sign-in. Check the script is deployed with access "Anyone".'
+        : 'Unexpected reply from the script.');
+    }
+    if (!reply.ok && /^Missing:/.test(reply.error || '')) {
+      throw new Error('Your Apps Script is an older version without syncing. Paste the latest Code.gs into Apps Script and deploy a new version.');
+    }
+    if (!reply.ok) throw new Error(reply.error || 'The script reported an error.');
+    if (!Array.isArray(reply.bookings)) {
+      throw new Error('The script has no booking list yet. Paste the latest Code.gs into Apps Script and deploy a new version.');
+    }
+    const all = loadCollection(BOOKINGS_FILE);
+    const seen = seenKeys(all);
+    const result = { imported: 0, skipped: 0, errors: [] };
+    for (const b of reply.bookings) {
+      importRecord({
+        received: b.received, status: b.status, offering: b.offering,
+        preferredDate: b.date, backupDate: b.alt_date, timeOfDay: b.time,
+        people: b.guests, name: b.name, email: b.email, phone: b.phone, notes: b.notes,
+      }, all, seen, result, 'Sheet row ' + b.row);
+    }
+    if (result.imported > 0) saveCollection(BOOKINGS_FILE, all);
+    syncState.lastResult = { imported: result.imported, total: reply.bookings.length };
+    syncState.lastError = null;
+  } catch (e) {
+    syncState.lastError = e && e.name === 'TimeoutError' ? 'Google took too long to answer. Will retry.' : String(e.message || e);
+  } finally {
+    syncState.running = false;
+    syncState.lastSync = new Date().toISOString();
+  }
+  return syncState;
+}
+
+function syncStatus() {
+  const s = loadSyncSettings();
+  return {
+    configured: Boolean(s.endpoint && s.key),
+    endpoint: s.endpoint,
+    hasKey: Boolean(s.key),
+    running: syncState.running,
+    lastSync: syncState.lastSync,
+    lastResult: syncState.lastResult,
+    lastError: syncState.lastError,
+  };
 }
 
 // ---------------------------------------------------------------------------
@@ -713,6 +832,41 @@ async function handleApi(req, res, segments) {
     return;
   }
 
+  // --- Google Sheet sync -----------------------------------------------------
+  if (resource === 'sync') {
+    if (req.method === 'GET' && !id) { sendJson(res, 200, syncStatus()); return; }
+    if (req.method === 'POST' && !id) { await syncNow(); sendJson(res, 200, syncStatus()); return; }
+    if (req.method === 'GET' && id === 'key') { sendJson(res, 200, { key: loadSyncSettings().key }); return; }
+    if (req.method === 'POST' && id === 'new-key') {
+      const settings = loadSyncSettings();
+      settings.key = crypto.randomBytes(18).toString('base64url');
+      saveSyncSettings(settings);
+      sendJson(res, 200, { key: settings.key });
+      return;
+    }
+    if (req.method === 'PUT' && id === 'settings') {
+      let body;
+      try {
+        body = JSON.parse(await readBody(req, MAX_JSON_BODY));
+      } catch (_) {
+        sendError(res, 400, 'Invalid JSON');
+        return;
+      }
+      const settings = loadSyncSettings();
+      const endpoint = asCleanString(body.endpoint, 300);
+      if (endpoint && !isScriptUrl(endpoint)) {
+        sendError(res, 400, 'That doesn\'t look like an Apps Script web app URL (https://script.google.com/macros/s/…/exec).');
+        return;
+      }
+      settings.endpoint = endpoint;
+      if (typeof body.key === 'string' && body.key.trim()) settings.key = body.key.trim().slice(0, 200);
+      saveSyncSettings(settings);
+      await syncNow();
+      sendJson(res, 200, syncStatus());
+      return;
+    }
+  }
+
   sendError(res, 404, 'Unknown API route');
 }
 
@@ -742,8 +896,6 @@ function requestAllowed(req) {
   return true;
 }
 
-ensureDataFiles();
-
 const server = http.createServer((req, res) => {
   try {
     if (!requestAllowed(req)) {
@@ -768,29 +920,49 @@ const server = http.createServer((req, res) => {
   }
 });
 
-server.listen(PORT, HOST, () => {
-  const url = 'http://localhost:' + PORT;
-  console.log("Nana's Corner Manager running at " + url);
-  if (HOST !== '127.0.0.1' && HOST !== 'localhost') {
-    console.log('Other devices on your network can open it too (HOST=' + HOST + '). There is no login.');
-  }
-  console.log('Press Ctrl+C to stop.');
-  // Best-effort: open the dashboard in the default browser. Never fatal.
-  try {
-    const cmd = process.platform === 'darwin'
-      ? 'open "' + url + '"'
-      : process.platform === 'win32'
-        ? 'start "" "' + url + '"'
-        : 'xdg-open "' + url + '"';
-    exec(cmd, () => { /* ignore errors: no browser, headless, etc. */ });
-  } catch (_) { /* ignore */ }
-});
+/**
+ * Starts the dashboard. Resolves with the port it is listening on.
+ * Used by `node server.js` (below) and by the desktop app (electron/main.js).
+ */
+function start({ port = PORT, host = HOST } = {}) {
+  ensureDataFiles();
+  return new Promise((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(port, host, () => {
+      server.off('error', reject);
+      // Pull new bookings from the Google Sheet now and every few minutes.
+      syncNow();
+      setInterval(syncNow, SYNC_EVERY_MS).unref();
+      resolve(server.address().port);
+    });
+  });
+}
 
-server.on('error', (err) => {
-  if (err && err.code === 'EADDRINUSE') {
-    console.error('Port ' + PORT + ' is already in use. Try PORT=<another> node server.js');
-  } else {
-    console.error('Server error:', err && err.message ? err.message : err);
-  }
-  process.exit(1);
-});
+module.exports = { start };
+
+if (require.main === module) {
+  start().then((port) => {
+    const url = 'http://localhost:' + port;
+    console.log("Nana's Corner Manager running at " + url);
+    if (HOST !== '127.0.0.1' && HOST !== 'localhost') {
+      console.log('Other devices on your network can open it too (HOST=' + HOST + '). There is no login.');
+    }
+    console.log('Press Ctrl+C to stop.');
+    // Best-effort: open the dashboard in the default browser. Never fatal.
+    try {
+      const cmd = process.platform === 'darwin'
+        ? 'open "' + url + '"'
+        : process.platform === 'win32'
+          ? 'start "" "' + url + '"'
+          : 'xdg-open "' + url + '"';
+      exec(cmd, () => { /* ignore errors: no browser, headless, etc. */ });
+    } catch (_) { /* ignore */ }
+  }).catch((err) => {
+    if (err && err.code === 'EADDRINUSE') {
+      console.error('Port ' + PORT + ' is already in use. Try PORT=<another> node server.js');
+    } else {
+      console.error('Server error:', err && err.message ? err.message : err);
+    }
+    process.exit(1);
+  });
+}

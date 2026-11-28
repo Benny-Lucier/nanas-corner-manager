@@ -1,3 +1,7 @@
 # Your business data: never commit it (this repo is public).
 data/*.json
 data/*.tmp-*
+
+# Build output and installed packages
+node_modules/
+dist/

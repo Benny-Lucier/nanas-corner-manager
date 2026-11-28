@@ -1,0 +1,45 @@
+{
+  "name": "nanas-corner-manager",
+  "productName": "Nana's Corner Manager",
+  "version": "1.1.0",
+  "description": "Local dashboard for running Nana's Corner: bookings, planning, inventory, costs and supply orders.",
+  "author": "Nana's Corner",
+  "private": true,
+  "main": "electron/main.js",
+  "scripts": {
+    "start": "node server.js",
+    "app": "electron .",
+    "dist": "electron-builder --win nsis"
+  },
+  "build": {
+    "appId": "com.thenanascorner.manager",
+    "productName": "Nana's Corner Manager",
+    "executableName": "NanasCornerManager",
+    "files": [
+      "server.js",
+      "public/**",
+      "electron/**",
+      "package.json"
+    ],
+    "directories": {
+      "output": "dist"
+    },
+    "win": {
+      "target": "nsis",
+      "icon": "electron/icon.png"
+    },
+    "nsis": {
+      "oneClick": true,
+      "perMachine": false,
+      "createDesktopShortcut": "always",
+      "createStartMenuShortcut": true,
+      "shortcutName": "Nana's Corner Manager",
+      "artifactName": "NanasCornerManager-Setup-${version}.exe",
+      "runAfterFinish": true
+    }
+  },
+  "devDependencies": {
+    "electron": "^45.5.0",
+    "electron-builder": "^26.18.0"
+  }
+}

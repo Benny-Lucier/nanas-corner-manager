@@ -276,6 +276,7 @@ function renderBookings(app) {
     (filtered.length ? '<ul class="list">' + rows + '</ul>'
       : '<p class="empty">No bookings match. Try clearing the filters, or add your first booking.</p>') +
     '</div>' +
+    '<div class="card" id="sync-card"><h3>Google Sheet sync</h3><p class="muted small">Checking…</p></div>' +
     '<div class="card"><h3>Import from CSV</h3>' +
     '<p class="muted small">Import bookings exported from the Google Sheet the website form writes to. ' +
     'Columns: Received, Status, Offering, Preferred date, Backup date, Time of day, People, Name, Email, Phone, Notes. ' +
@@ -299,6 +300,7 @@ function renderBookings(app) {
     state.listOffering = e.target.value;
     renderBookings(app);
   });
+  renderSyncCard(document.getElementById('sync-card'));
   document.getElementById('csv-import').addEventListener('click', function () {
     var file = document.getElementById('csv-file').files[0];
     var statusEl = document.getElementById('csv-status');
@@ -322,6 +324,116 @@ function renderBookings(app) {
     reader.readAsText(file);
   });
 }
+
+// ---------------------------------------------------------------------------
+// Google Sheet sync
+// ---------------------------------------------------------------------------
+
+function timeStr(iso) {
+  return iso ? new Date(iso).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }) : '';
+}
+
+function syncSummary(s) {
+  if (!s.configured) return { cls: 'error', text: 'Not set up yet. Open Settings below to connect your Google Sheet.' };
+  if (s.running) return { cls: '', text: 'Checking for new bookings…' };
+  if (s.lastError) return { cls: 'error', text: s.lastError + (s.lastSync ? ' (last try ' + timeStr(s.lastSync) + ')' : '') };
+  if (!s.lastSync) return { cls: '', text: 'Connected. First check starting…' };
+  var r = s.lastResult || { imported: 0, total: 0 };
+  return {
+    cls: 'ok',
+    text: 'Connected. Last checked ' + timeStr(s.lastSync) + ': ' +
+      (r.imported ? r.imported + ' new booking' + (r.imported === 1 ? '' : 's') + ' added' : 'nothing new') +
+      ' (' + r.total + ' in the sheet). Checks every 5 minutes.',
+  };
+}
+
+function renderSyncCard(card) {
+  if (!card) return;
+  api('/api/sync').then(function (s) {
+    var sum = syncSummary(s);
+    card.innerHTML =
+      '<h3>Google Sheet sync</h3>' +
+      '<p class="muted small">New bookings from the website\'s Google Sheet are added here automatically. ' +
+      'It only adds new ones: bookings you\'ve already planned are never changed.</p>' +
+      '<p class="status-msg ' + sum.cls + '" id="sync-status">' + esc(sum.text) + '</p>' +
+      '<div class="add-row"><button type="button" class="btn" id="sync-now">Check now</button></div>' +
+      '<details id="sync-settings"' + (s.configured ? '' : ' open') + '><summary>Settings</summary>' +
+      '<div class="field"><label>Apps Script web app URL</label>' +
+      '<input id="sync-endpoint" value="' + esc(s.endpoint) + '" placeholder="https://script.google.com/macros/s/…/exec"></div>' +
+      '<div class="field"><label>Passcode</label>' +
+      '<p class="muted small">This passcode must match <b>BOARD_KEY</b> in Apps Script (Project Settings → Script Properties). ' +
+      (s.hasKey ? 'One is saved on this computer.' : 'None yet: make one, then copy it into Apps Script.') + '</p>' +
+      '<div class="add-row">' +
+      (s.hasKey ? '<button type="button" class="btn outline small" id="sync-copy">Copy passcode</button>' : '') +
+      '<button type="button" class="btn outline small" id="sync-newkey">' + (s.hasKey ? 'Make a new passcode' : 'Make a passcode') + '</button>' +
+      '</div>' +
+      '<input id="sync-key" type="password" placeholder="…or paste an existing passcode here" autocomplete="off"></div>' +
+      '<div class="add-row"><button type="button" class="btn" id="sync-save">Save and check</button></div>' +
+      '</details>';
+
+    function show(st) { renderSyncCard(card); afterSync(st); }
+    function fail(e) {
+      var el = document.getElementById('sync-status');
+      if (el) { el.textContent = e.message; el.className = 'status-msg error'; }
+    }
+
+    document.getElementById('sync-now').addEventListener('click', function () {
+      var el = document.getElementById('sync-status');
+      el.textContent = 'Checking for new bookings…'; el.className = 'status-msg';
+      api('/api/sync', 'POST').then(show).catch(fail);
+    });
+    var copy = document.getElementById('sync-copy');
+    if (copy) copy.addEventListener('click', function () {
+      api('/api/sync/key').then(function (r) {
+        return navigator.clipboard.writeText(r.key);
+      }).then(function () { toast('Passcode copied. Paste it into Apps Script as BOARD_KEY.'); }).catch(fail);
+    });
+    document.getElementById('sync-newkey').addEventListener('click', function () {
+      if (s.hasKey && !window.confirm('Make a new passcode? You\'ll need to paste the new one into Apps Script too, or syncing stops.')) return;
+      api('/api/sync/new-key', 'POST').then(function (r) {
+        return navigator.clipboard.writeText(r.key).then(function () {
+          toast('New passcode made and copied. Paste it into Apps Script as BOARD_KEY.');
+        }, function () { toast('New passcode made. Use "Copy passcode" to copy it.'); });
+      }).then(function () { renderSyncCard(card); }).catch(fail);
+    });
+    document.getElementById('sync-save').addEventListener('click', function () {
+      var el = document.getElementById('sync-status');
+      el.textContent = 'Saving and checking…'; el.className = 'status-msg';
+      api('/api/sync/settings', 'PUT', {
+        endpoint: document.getElementById('sync-endpoint').value.trim(),
+        key: document.getElementById('sync-key').value,
+      }).then(show).catch(fail);
+    });
+  }).catch(function () {
+    card.innerHTML = '<h3>Google Sheet sync</h3><p class="status-msg error">Could not reach the app\'s server.</p>';
+  });
+}
+
+// When a sync adds bookings, refresh the lists, but don't disturb a form
+// someone is filling in.
+var lastSeenSync; // undefined until the first status check
+function afterSync(s) {
+  if (!s) return;
+  var first = lastSeenSync === undefined;
+  if (!first && (!s.lastSync || s.lastSync === lastSeenSync)) return;
+  lastSeenSync = s.lastSync || null;
+  var added = s.lastResult && s.lastResult.imported;
+  if (!added) return;
+  loadData().then(function () {
+    var hash = location.hash || '#/';
+    if (hash === '#/' || hash === '#/bookings') route();
+    if (!first) toast(added + ' new booking' + (added === 1 ? '' : 's') + ' from the website');
+  });
+}
+
+setInterval(function () {
+  api('/api/sync').then(function (s) {
+    afterSync(s);
+    var card = document.getElementById('sync-card');
+    if (card && !card.contains(document.activeElement)) renderSyncCard(card);
+  }).catch(function () { /* app server not reachable; try again later */ });
+}, 60 * 1000);
+api('/api/sync').then(afterSync).catch(function () {});
 
 // ---------------------------------------------------------------------------
 // Add / edit booking form

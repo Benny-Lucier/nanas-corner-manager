@@ -1,147 +1,160 @@
 # Nana's Corner Manager
 
-A local dashboard for running the Nana's Corner party-planning business —
-bookings, planning, inventory, costs, and supply orders — all on your own
-computer. No accounts, no cloud, no monthly fee.
-
-![Calendar view](https://img.shields.io/badge/Node.js-18%2B-5e7d9c)
+A Windows app for running the Nana's Corner party-planning business:
+bookings, planning, inventory, costs and supply orders, all on your own
+computer. New bookings from the website arrive automatically. No accounts,
+no monthly fee.
 
 ## What it does
 
-- **Calendar view** — month grid with every booking on its preferred date,
+- **Calendar view:** month grid with every booking on its preferred date,
   color-coded by status (New / Confirmed / Completed / Declined). Click a date
   to see that day's bookings; click a booking to open its planning page.
-- **Booking planning page** — contact details, dates, party size, and notes,
-  plus the tools you need to prepare: a planning checklist, inventory needed
-  (item + quantity + checked off), costs (estimated / deposit / paid with the
-  balance due worked out), vendor notes, and internal notes.
-- **Bookings list** — search and filter by status and offering, add new
-  bookings, edit or delete them.
-- **Orders** — supply and vendor orders with item, vendor, quantity, cost,
+- **Booking planning page:** contact details, dates, party size and notes,
+  plus a planning checklist, inventory needed (item, quantity, checked off),
+  costs (estimated / deposit / paid, with the balance due worked out), vendor
+  notes and internal notes.
+- **Bookings list:** search and filter by status and offering, add, edit or
+  delete bookings.
+- **Orders:** supply and vendor orders with item, vendor, quantity, cost,
   status (Needed / Ordered / Received), due date, and an optional link to a
   booking.
-- **CSV import** — bring in bookings exported from the Google Sheet the
-  website booking form writes to. Duplicates (same email + preferred date)
-  are skipped.
+- **Google Sheet sync:** new bookings from the website's booking form are
+  added automatically, every 5 minutes while the app is open.
+- **CSV import:** bring in bookings from a CSV file by hand, if you prefer.
 
-## Install
+## Install (Windows)
 
-### Prerequisites
+No other software is needed.
 
-- **Node.js 18 or newer** — download it from <https://nodejs.org> and run the
-  installer (the LTS version is fine). No other software is needed: the app
-  uses only Node.js built-in features, so there is nothing else to install.
-- A computer that stays on while you use the dashboard (a laptop works fine).
+1. Go to the **[latest release](https://github.com/Benny-Lucier/nanas-corner-manager/releases/latest)**.
+2. Under **Assets**, download **`NanasCornerManager-Setup-<version>.exe`**.
+3. Double-click the downloaded file. It installs in a few seconds and opens
+   the app. No administrator password is needed.
 
-Check Node.js is ready:
+   Windows may show **"Windows protected your PC"**, because the app isn't
+   signed with a paid certificate. Click **More info → Run anyway**.
 
-```sh
-node --version
-```
+4. From now on, open it with the **Nana's Corner Manager** shortcut on your
+   desktop or in the Start menu. Close the window to quit.
 
-You should see `v18` or higher.
+**Updating:** download and run the newer installer from the releases page.
+Your data is kept.
 
-### Get the app
+**Uninstalling:** Windows **Settings → Apps → Installed apps → Nana's Corner
+Manager → Uninstall**. Your data folder is left in place.
+
+## Connect the website's Google Sheet
+
+The website's booking form saves each request to a Google Sheet through a
+small Google Apps Script (see `google-apps-script/` in the
+[website repo](https://github.com/Benny-Lucier/thenanascorner)). The app reads
+new bookings from that script, protected by a passcode only the app and your
+script know.
+
+1. **In the app:** open **Bookings**, scroll to **Google Sheet sync** and open
+   **Settings**.
+   - Paste the script's **web app URL** (it ends in `/exec`).
+   - Click **Make a passcode**. It's copied for you.
+   - Click **Save and check**.
+2. **In Apps Script** (open your Bookings Sheet → **Extensions → Apps Script**):
+   - Make sure `Code.gs` is the latest version from the website repo
+     (it must include `listBookings_`). If not, paste it in and **Save**.
+   - Go to **Project Settings** (gear icon) → **Script Properties** →
+     **Add script property**. Name: `BOARD_KEY`, value: paste the passcode.
+     Click **Save script properties**.
+   - **Deploy → Manage deployments**, click the pencil, set **Version** to
+     **New version**, click **Deploy**. The URL stays the same.
+3. **Back in the app:** click **Check now**. It should say *Connected*.
+
+The sync only **adds new bookings**. It never changes or deletes bookings
+already in the app, so your planning notes are safe. Bookings already in the
+app (same email and preferred date) are skipped.
+
+Keep the passcode private: anyone with it and the URL could read your
+customers' details. If you think it has leaked, click **Make a new passcode**
+and update `BOARD_KEY` in Apps Script.
+
+## Your data
+
+Everything is saved in **Documents\Nana's Corner Manager**:
+
+- `bookings.json`: every booking, with its checklist, inventory, costs and notes.
+- `orders.json`: every supply/vendor order.
+- `sync.json`: the Google Sheet URL and passcode.
+
+Back up by copying that folder somewhere safe (a USB stick, or OneDrive if
+your Documents folder isn't synced already). To move to a new computer,
+install the app there and copy the folder into its Documents.
+
+Only this computer can open the app's data; other devices on your network
+and other websites can't reach it.
+
+## Troubleshooting
+
+**Sync says "Google asked for a sign-in"**: in Apps Script, open **Deploy →
+Manage deployments**, edit the deployment and set **Who has access** to
+**Anyone**, then deploy a new version.
+
+**Sync says "Wrong passcode" or "BOARD_KEY not set"**: the passcode in the app
+and `BOARD_KEY` in Apps Script must match exactly. Copy it again with **Copy
+passcode**, paste it into Script Properties, and deploy a new version.
+
+**Sync says "older version without syncing"**: paste the latest `Code.gs`
+into Apps Script and deploy a new version.
+
+**Fonts look plain**: the app loads its fonts from Google Fonts. Without
+internet it uses your computer's default fonts; everything still works.
+
+---
+
+## For developers
+
+Requires [Node.js](https://nodejs.org) 18 or newer.
 
 ```sh
 git clone https://github.com/Benny-Lucier/nanas-corner-manager.git
 cd nanas-corner-manager
+npm install
+npm run app      # run the desktop app from source
+npm run dist     # build the Windows installer into dist/
 ```
 
-(Or download the ZIP from GitHub and unzip it.)
+The dashboard itself is a dependency-free Node server (`server.js`) with a
+plain HTML/JS front end (`public/`). The desktop app (`electron/main.js`) runs
+that server inside the app on a random local port and shows it in its own
+window.
 
-### Start it
+You can also run just the server, with no `npm install`:
 
 ```sh
-node server.js
+node server.js   # opens http://localhost:3000 in your browser
 ```
 
-You should see:
+On Windows, `start-windows.cmd` does the same. In this mode data is stored in
+`data/` next to `server.js` (ignored by git, so customer details are never
+committed). Settings: `PORT=4000` to change the port, `HOST=0.0.0.0` to let
+other devices on your network connect (there's no login, so home Wi-Fi only).
 
-```text
-Nana's Corner Manager running at http://localhost:3000
-```
+### CSV import format
 
-The dashboard opens in your default browser automatically. If it doesn't,
-open <http://localhost:3000> yourself.
-
-Stop it with `Ctrl+C` in the terminal. Your bookings and orders are saved in
-the `data` folder and are still there the next time you start it.
-
-**On Windows** you can instead double-click `start-windows.cmd` (or a desktop
-shortcut to it). It starts the server and opens the dashboard; if the
-dashboard is already running it just opens it. Close its window to stop.
-
-## Configuration
-
-| Setting | How | Default |
-| --- | --- | --- |
-| Port | `PORT=4000 node server.js` | `3000` |
-| Who can connect | `HOST=0.0.0.0 node server.js` | `127.0.0.1` (this computer only) |
-
-By default only the computer running the app can open the dashboard. To reach
-it from another device on the same Wi-Fi (for example a tablet), start it with
-`HOST=0.0.0.0` and open `http://<your-computer's-IP>:3000` on that device.
-Only do this on your home network: there is no login screen, so anyone on the
-same network could see your bookings.
-
-The server also refuses requests from other websites open in your browser, so
-a webpage can't read or change your data behind your back.
-
-## Your data
-
-- `data/bookings.json` — every booking, including its checklist, inventory,
-  costs, and notes.
-- `data/orders.json` — every supply/vendor order.
-
-These are plain JSON files, created the first time the app starts. They are
-listed in `.gitignore`, so customer details never get committed to this
-(public) repository. Back them up by copying the `data` folder
-somewhere safe. If you ever need to move to a new computer, copy the whole
-app folder — data included — and start it there.
-
-## CSV import format
-
-Export the **Bookings** tab of your Google Sheet as CSV, then use **Import
-from CSV** on the Bookings page. The header row must contain these columns
-(exact names, in any order):
+The header row must contain these columns (exact names, any order):
 
 ```text
 Received, Status, Offering, Preferred date, Backup date, Time of day,
 People, Name, Email, Phone, Notes
 ```
 
-- Dates can be `YYYY-MM-DD` (for example `2026-12-05`), `MM/DD/YYYY`, or a
-  spelled-out date like `December 5, 2026`.
-- `Status` should be New, Confirmed, Completed, or Declined; anything else
-  comes in as New.
-- A row is skipped if it has no Name or no usable Preferred date, or if a
-  booking with the same email and preferred date already exists.
+Dates can be `YYYY-MM-DD`, `MM/DD/YYYY`, or spelled out (`December 5, 2026`).
+Status must be New, Confirmed, Completed or Declined; anything else comes in
+as New. Rows with no Name or no usable Preferred date are skipped.
 
-## Troubleshooting
+### Releasing a new version
 
-**"node: command not found"** — Node.js isn't installed, or the installer
-didn't add it to your PATH. Reinstall from <https://nodejs.org> (LTS), then
-close and reopen the terminal and try `node --version` again.
+1. Bump `version` in `package.json`.
+2. `npm run dist`
+3. Create a GitHub release and attach `dist/NanasCornerManager-Setup-<version>.exe`:
 
-**"Port 3000 is already in use"** — something else is already using port
-3000, or the app is already running in another terminal. Either stop the
-other copy, or start on a different port: `PORT=4000 node server.js` and open
-<http://localhost:4000>.
-
-**The page won't load / "Could not reach the server"** — make sure the
-terminal running `node server.js` is still open and shows the "running at"
-line. If the terminal was closed, the server stopped; start it again.
-
-**The browser didn't open automatically** — that's fine, just open
-<http://localhost:3000> yourself. On a computer without a browser opener
-(headless / remote), this is expected.
-
-**My bookings disappeared** — check that you started the app from the same
-folder as before. The data lives in `data/bookings.json` next to `server.js`;
-starting a second copy of the app from a different folder shows that copy's
-(empty) data instead.
-
-**The page looks unstyled / fonts look plain** — the app loads its fonts
-from Google Fonts. Without internet it falls back to your computer's default
-serif and sans-serif fonts; everything still works.
+   ```sh
+   gh release create v<version> dist/NanasCornerManager-Setup-<version>.exe --title "v<version>" --notes "What changed"
+   ```
