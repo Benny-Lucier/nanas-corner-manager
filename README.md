@@ -68,16 +68,25 @@ open <http://localhost:3000> yourself.
 Stop it with `Ctrl+C` in the terminal. Your bookings and orders are saved in
 the `data` folder and are still there the next time you start it.
 
+**On Windows** you can instead double-click `start-windows.cmd` (or a desktop
+shortcut to it). It starts the server and opens the dashboard; if the
+dashboard is already running it just opens it. Close its window to stop.
+
 ## Configuration
 
 | Setting | How | Default |
 | --- | --- | --- |
 | Port | `PORT=4000 node server.js` | `3000` |
+| Who can connect | `HOST=0.0.0.0 node server.js` | `127.0.0.1` (this computer only) |
 
-To reach the dashboard from another device on the same Wi-Fi (for example a
-tablet at the party venue), start it the same way and open
-`http://<your-computer's-IP>:3000` in that device's browser. Keep it on your
-home network only — there is no login screen.
+By default only the computer running the app can open the dashboard. To reach
+it from another device on the same Wi-Fi (for example a tablet), start it with
+`HOST=0.0.0.0` and open `http://<your-computer's-IP>:3000` on that device.
+Only do this on your home network: there is no login screen, so anyone on the
+same network could see your bookings.
+
+The server also refuses requests from other websites open in your browser, so
+a webpage can't read or change your data behind your back.
 
 ## Your data
 
@@ -85,7 +94,9 @@ home network only — there is no login screen.
   costs, and notes.
 - `data/orders.json` — every supply/vendor order.
 
-These are plain JSON files. Back them up by copying the `data` folder
+These are plain JSON files, created the first time the app starts. They are
+listed in `.gitignore`, so customer details never get committed to this
+(public) repository. Back them up by copying the `data` folder
 somewhere safe. If you ever need to move to a new computer, copy the whole
 app folder — data included — and start it there.
 

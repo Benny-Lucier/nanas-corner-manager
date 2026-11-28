@@ -1,0 +1,3 @@
+# Your business data: never commit it (this repo is public).
+data/*.json
+data/*.tmp-*

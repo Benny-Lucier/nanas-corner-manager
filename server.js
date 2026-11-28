@@ -15,6 +15,9 @@ const path = require('path');
 const { exec } = require('child_process');
 
 const PORT = parseInt(process.env.PORT || '3000', 10);
+// Only this computer can open the dashboard, unless HOST is set: HOST=0.0.0.0
+// lets other devices on your network in (there is no login, so home Wi-Fi only).
+const HOST = process.env.HOST || '127.0.0.1';
 const ROOT = __dirname;
 const PUBLIC_DIR = path.join(ROOT, 'public');
 const DATA_DIR = path.join(ROOT, 'data');
@@ -717,10 +720,36 @@ async function handleApi(req, res, segments) {
 // Server
 // ---------------------------------------------------------------------------
 
+/**
+ * Blocks other websites open in the same browser from reaching the dashboard.
+ * - Host must be localhost or an IP address: stops "DNS rebinding" pages from
+ *   reading bookings through a lookalike domain.
+ * - Changes (POST/PUT/DELETE) must come from the dashboard's own page: stops a
+ *   random webpage from quietly adding, editing or deleting data.
+ */
+function requestAllowed(req) {
+  const host = String(req.headers.host || '').toLowerCase();
+  const hostname = host.replace(/:\d+$/, '').replace(/^\[|\]$/g, '');
+  const hostOk = hostname === 'localhost' ||
+    /^\d{1,3}(\.\d{1,3}){3}$/.test(hostname) || // IPv4
+    hostname.includes(':'); // IPv6
+  if (!hostOk) return false;
+  if (req.method !== 'GET' && req.method !== 'HEAD') {
+    const origin = req.headers.origin;
+    if (origin && origin !== 'http://' + host) return false;
+    if (req.headers['sec-fetch-site'] === 'cross-site') return false;
+  }
+  return true;
+}
+
 ensureDataFiles();
 
 const server = http.createServer((req, res) => {
   try {
+    if (!requestAllowed(req)) {
+      sendError(res, 403, 'Forbidden');
+      return;
+    }
     const url = new URL(req.url, 'http://localhost');
     const segments = url.pathname.split('/').filter(Boolean);
     if (segments[0] === 'api') {
@@ -739,9 +768,12 @@ const server = http.createServer((req, res) => {
   }
 });
 
-server.listen(PORT, () => {
+server.listen(PORT, HOST, () => {
   const url = 'http://localhost:' + PORT;
   console.log("Nana's Corner Manager running at " + url);
+  if (HOST !== '127.0.0.1' && HOST !== 'localhost') {
+    console.log('Other devices on your network can open it too (HOST=' + HOST + '). There is no login.');
+  }
   console.log('Press Ctrl+C to stop.');
   // Best-effort: open the dashboard in the default browser. Never fatal.
   try {
