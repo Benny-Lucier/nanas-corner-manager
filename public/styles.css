@@ -380,3 +380,18 @@ footer { padding: 2rem 0; text-align: center; color: var(--ink-soft); font-size:
 #sync-settings .field { margin-bottom: 0.9rem; }
 #sync-settings .field p { margin: 0.2rem 0 0.5rem; }
 #sync-settings input { width: 100%; margin-top: 0.4rem; }
+
+/* Blackout dates */
+.cal-day.blackout {
+  background: repeating-linear-gradient(135deg, #f6ece9, #f6ece9 8px, #fbf5f3 8px, #fbf5f3 16px);
+  border-color: #e6c8c2;
+}
+.cal-day.blackout.selected { border-color: var(--danger); }
+.cal-day .mini.off { color: var(--danger); font-weight: 700; }
+.pill.off { background: var(--danger-soft); color: var(--danger); }
+.blackout-note { background: var(--danger-soft); color: #8a3f39; border-radius: 10px; padding: 0.5rem 0.8rem; font-weight: 600; }
+.small.warn { color: var(--danger); font-weight: 700; }
+.blackout-form { align-items: flex-end; }
+.blackout-form .field { margin: 0; flex: 0 0 180px; }
+.blackout-form .field.grow { flex: 1 1 220px; }
+.blackout-form .field input { width: 100%; }

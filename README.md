@@ -21,6 +21,12 @@ no monthly fee.
   booking.
 - **Google Sheet sync:** new bookings from the website's booking form are
   added automatically, every 5 minutes while the app is open.
+- **Blackout dates:** mark vacations, holidays or any days you're unavailable
+  (under the calendar). They're shaded on the calendar, and the website's
+  booking form shows them as unavailable and refuses requests for them. Your
+  notes about why stay on this computer; the website only gets the dates.
+  Manage blackout dates from one computer: the app's list replaces what the
+  website has.
 - **CSV import:** bring in bookings from a CSV file by hand, if you prefer.
 
 ## Install (Windows)
@@ -81,6 +87,7 @@ Everything is saved in **Documents\Nana's Corner Manager**:
 
 - `bookings.json`: every booking, with its checklist, inventory, costs and notes.
 - `orders.json`: every supply/vendor order.
+- `blackouts.json`: blackout dates and their notes.
 - `sync.json`: the Google Sheet URL and passcode.
 
 Back up by copying that folder somewhere safe (a USB stick, or OneDrive if
@@ -100,8 +107,9 @@ Manage deployments**, edit the deployment and set **Who has access** to
 and `BOARD_KEY` in Apps Script must match exactly. Copy it again with **Copy
 passcode**, paste it into Script Properties, and deploy a new version.
 
-**Sync says "older version without syncing"**: paste the latest `Code.gs`
-into Apps Script and deploy a new version.
+**Sync says "older version without syncing"**, or blackout dates say **"older
+version without blackout dates"**: paste the latest `Code.gs` into Apps Script
+and deploy a new version.
 
 **Fonts look plain**: the app loads its fonts from Google Fonts. Without
 internet it uses your computer's default fonts; everything still works.

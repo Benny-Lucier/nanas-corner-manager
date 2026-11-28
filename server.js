@@ -25,6 +25,7 @@ const PUBLIC_DIR = path.join(ROOT, 'public');
 const DATA_DIR = process.env.NCM_DATA_DIR || path.join(ROOT, 'data');
 const BOOKINGS_FILE = path.join(DATA_DIR, 'bookings.json');
 const ORDERS_FILE = path.join(DATA_DIR, 'orders.json');
+const BLACKOUTS_FILE = path.join(DATA_DIR, 'blackouts.json');
 
 const BOOKING_STATUSES = ['New', 'Confirmed', 'Completed', 'Declined'];
 const ORDER_STATUSES = ['Needed', 'Ordered', 'Received'];
@@ -38,7 +39,7 @@ const MAX_CSV_BODY = 5 * 1024 * 1024; // 5 MB
 
 function ensureDataFiles() {
   try { fs.mkdirSync(DATA_DIR, { recursive: true }); } catch (_) { /* ignore */ }
-  for (const file of [BOOKINGS_FILE, ORDERS_FILE]) {
+  for (const file of [BOOKINGS_FILE, ORDERS_FILE, BLACKOUTS_FILE]) {
     if (!fs.existsSync(file)) {
       try { fs.writeFileSync(file, '[]\n', 'utf8'); } catch (_) { /* ignore */ }
     }
@@ -503,6 +504,72 @@ async function syncNow() {
   return syncState;
 }
 
+// ---------------------------------------------------------------------------
+// Blackout dates (vacations, holidays)
+//
+// Kept in data/blackouts.json. Only the date ranges (never the notes) are
+// sent to the website's Apps Script, which shows them on the booking form and
+// refuses booking requests on those dates.
+// ---------------------------------------------------------------------------
+
+const blackoutPush = { pending: false, lastPush: null, lastError: null };
+
+// While this file exists the website may be out of date (an update failed or
+// never finished), so the app retries. It survives restarts. On startup the app
+// only pushes when it has blackout dates or this marker exists, so a fresh
+// install elsewhere can't wipe the website's dates with an empty list.
+const BLACKOUTS_PENDING_FILE = path.join(DATA_DIR, 'blackouts.pending');
+
+function setPending(on) {
+  blackoutPush.pending = on;
+  try {
+    if (on) fs.writeFileSync(BLACKOUTS_PENDING_FILE, '');
+    else fs.rmSync(BLACKOUTS_PENDING_FILE, { force: true });
+  } catch (_) { /* best effort */ }
+}
+
+function sortedBlackouts() {
+  return loadCollection(BLACKOUTS_FILE).slice()
+    .sort((a, b) => String(a.start).localeCompare(String(b.start)));
+}
+
+async function pushBlackouts() {
+  setPending(true);
+  const settings = loadSyncSettings();
+  if (!settings.endpoint || !settings.key) {
+    blackoutPush.lastError = 'Not connected to the Google Sheet yet, so the website doesn\'t know about these dates.';
+    return;
+  }
+  const ranges = sortedBlackouts().map((b) => ({ start: b.start, end: b.end }));
+  try {
+    const res = await fetch(settings.endpoint, {
+      method: 'POST',
+      body: new URLSearchParams({ action: 'setBlackouts', key: settings.key, ranges: JSON.stringify(ranges) }),
+      signal: AbortSignal.timeout(30000),
+    });
+    const text = await res.text();
+    let reply;
+    try { reply = JSON.parse(text); } catch (_) {
+      throw new Error('Unexpected reply from the script. Check it is deployed with access "Anyone".');
+    }
+    if (!reply.ok && /^Missing:/.test(reply.error || '')) {
+      throw new Error('Your Apps Script is an older version without blackout dates. Paste the latest Code.gs into Apps Script and deploy a new version.');
+    }
+    if (!reply.ok) throw new Error(reply.error || 'The script reported an error.');
+    setPending(false);
+    blackoutPush.lastPush = new Date().toISOString();
+    blackoutPush.lastError = null;
+  } catch (e) {
+    blackoutPush.lastError = e && e.name === 'TimeoutError'
+      ? 'Google took too long to answer. Will retry in a few minutes.'
+      : String(e.message || e);
+  }
+}
+
+function blackoutsReply() {
+  return { ranges: sortedBlackouts(), push: { ...blackoutPush } };
+}
+
 function syncStatus() {
   const s = loadSyncSettings();
   return {
@@ -832,6 +899,41 @@ async function handleApi(req, res, segments) {
     return;
   }
 
+  // --- Blackout dates --------------------------------------------------------
+  if (resource === 'blackouts') {
+    if (req.method === 'GET' && !id) { sendJson(res, 200, blackoutsReply()); return; }
+    if (req.method === 'POST' && !id) {
+      let body;
+      try {
+        body = JSON.parse(await readBody(req, MAX_JSON_BODY));
+      } catch (_) {
+        sendError(res, 400, 'Invalid JSON');
+        return;
+      }
+      const start = String(body.start || '').trim();
+      const end = String(body.end || '').trim() || start;
+      if (!isValidDateString(start) || !isValidDateString(end)) { sendError(res, 400, 'Choose a valid start date (and end date, if more than one day).'); return; }
+      if (end < start) { sendError(res, 400, 'The end date is before the start date.'); return; }
+      const all = loadCollection(BLACKOUTS_FILE);
+      if (all.length >= 150) { sendError(res, 400, 'That\'s a lot of blackout dates. Remove some old ones first.'); return; }
+      all.push({ id: uniqueId('x', all), start, end, note: asCleanString(body.note, 200) });
+      saveCollection(BLACKOUTS_FILE, all);
+      await pushBlackouts();
+      sendJson(res, 201, blackoutsReply());
+      return;
+    }
+    if (req.method === 'DELETE' && id) {
+      const all = loadCollection(BLACKOUTS_FILE);
+      const left = all.filter((b) => b.id !== id);
+      if (left.length === all.length) { sendError(res, 404, 'Blackout not found'); return; }
+      saveCollection(BLACKOUTS_FILE, left);
+      await pushBlackouts();
+      sendJson(res, 200, blackoutsReply());
+      return;
+    }
+    if (req.method === 'POST' && id === 'push') { await pushBlackouts(); sendJson(res, 200, blackoutsReply()); return; }
+  }
+
   // --- Google Sheet sync -----------------------------------------------------
   if (resource === 'sync') {
     if (req.method === 'GET' && !id) { sendJson(res, 200, syncStatus()); return; }
@@ -862,6 +964,7 @@ async function handleApi(req, res, segments) {
       if (typeof body.key === 'string' && body.key.trim()) settings.key = body.key.trim().slice(0, 200);
       saveSyncSettings(settings);
       await syncNow();
+      if (blackoutPush.pending) await pushBlackouts();
       sendJson(res, 200, syncStatus());
       return;
     }
@@ -930,9 +1033,14 @@ function start({ port = PORT, host = HOST } = {}) {
     server.once('error', reject);
     server.listen(port, host, () => {
       server.off('error', reject);
-      // Pull new bookings from the Google Sheet now and every few minutes.
+      // Pull new bookings from the Google Sheet now and every few minutes, and
+      // make sure the website knows the current blackout dates.
       syncNow();
-      setInterval(syncNow, SYNC_EVERY_MS).unref();
+      if (fs.existsSync(BLACKOUTS_PENDING_FILE) || loadCollection(BLACKOUTS_FILE).length) pushBlackouts();
+      setInterval(() => {
+        syncNow();
+        if (blackoutPush.pending) pushBlackouts();
+      }, SYNC_EVERY_MS).unref();
       resolve(server.address().port);
     });
   });

@@ -5,3 +5,4 @@ data/*.tmp-*
 # Build output and installed packages
 node_modules/
 dist/
+data/*.pending

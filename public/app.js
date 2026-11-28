@@ -8,6 +8,8 @@ var TIME_OPTIONS = ['Morning', 'Afternoon', 'Evening'];
 var state = {
   bookings: [],
   orders: [],
+  blackouts: [],
+  blackoutPush: null,
   calYear: null,
   calMonth: null, // 0-based
   selectedDate: null,
@@ -71,7 +73,25 @@ function loadData() {
   return Promise.all([
     api('/api/bookings').then(function (b) { state.bookings = b; }),
     api('/api/orders').then(function (o) { state.orders = o; }),
+    api('/api/blackouts').then(setBlackouts),
   ]);
+}
+
+function setBlackouts(r) {
+  state.blackouts = r.ranges || [];
+  state.blackoutPush = r.push || null;
+}
+
+function blackoutFor(iso) {
+  for (var i = 0; i < state.blackouts.length; i++) {
+    var b = state.blackouts[i];
+    if (iso >= b.start && iso <= b.end) return b;
+  }
+  return null;
+}
+
+function rangeLabel(b) {
+  return b.start === b.end ? prettyDate(b.start) : prettyDate(b.start) + ' – ' + prettyDate(b.end);
 }
 
 function bookingById(id) {
@@ -171,6 +191,8 @@ function renderCalendar(app) {
     var cls = 'cal-day';
     if (iso === today) cls += ' today';
     if (iso === state.selectedDate) cls += ' selected';
+    var off = blackoutFor(iso);
+    if (off) cls += ' blackout';
     var dots = list.slice(0, 4).map(function (b) {
       return '<span class="dot ' + esc(b.status) + '" title="' + esc(b.status) + '"></span>';
     }).join('');
@@ -178,13 +200,18 @@ function renderCalendar(app) {
       return '<span class="mini"><b>' + esc(b.name) + '</b> · ' + esc(b.offering || '') + '</span>';
     }).join('');
     if (list.length > 2) minis += '<span class="mini">+' + (list.length - 2) + ' more</span>';
-    cells += '<button type="button" class="' + cls + '" data-date="' + iso + '">' +
+    if (off) minis = '<span class="mini off">Unavailable</span>' + minis;
+    cells += '<button type="button" class="' + cls + '" data-date="' + iso + '"' +
+      (off ? ' title="Blackout' + (off.note ? ': ' + esc(off.note) : '') + '"' : '') + '>' +
       '<span class="num">' + day + '</span>' +
       '<span class="dots">' + dots + '</span>' + minis + '</button>';
   }
 
   var selected = byDate[state.selectedDate] || [];
-  var dayHtml = '<div class="card"><h3>' + prettyDate(state.selectedDate) + '</h3>';
+  var selectedOff = blackoutFor(state.selectedDate);
+  var dayHtml = '<div class="card"><h3>' + prettyDate(state.selectedDate) + '</h3>' +
+    (selectedOff ? '<p class="blackout-note">Blackout date' + (selectedOff.note ? ': ' + esc(selectedOff.note) : '') +
+      '. The website won\'t accept bookings for it.</p>' : '');
   if (!selected.length) {
     dayHtml += '<p class="muted">No bookings on this day.</p>' +
       '<a class="btn small" href="#/bookings/new">+ Add a booking</a>';
@@ -207,7 +234,9 @@ function renderCalendar(app) {
     '<button type="button" class="btn outline small" id="cal-next">Next ›</button>' +
     '</div></div>' +
     '<div class="card"><h3 style="text-align:center">' + esc(monthName) + '</h3>' +
-    '<div class="cal-grid">' + cells + '</div></div>' + dayHtml;
+    '<div class="cal-grid">' + cells + '</div></div>' + dayHtml +
+    '<div class="card" id="blackout-card"></div>';
+  renderBlackoutCard(document.getElementById('blackout-card'), app);
 
   document.getElementById('cal-prev').addEventListener('click', function () {
     state.calMonth -= 1;
@@ -231,6 +260,86 @@ function renderCalendar(app) {
       state.selectedDate = el.getAttribute('data-date');
       renderCalendar(app);
     });
+  });
+}
+
+// ---------------------------------------------------------------------------
+// Blackout dates (vacations, holidays)
+// ---------------------------------------------------------------------------
+
+function blackoutPushText(p) {
+  if (!p) return { cls: '', text: '' };
+  if (p.lastError) return { cls: 'error', text: 'Website not updated: ' + p.lastError };
+  if (p.lastPush) return { cls: 'ok', text: 'Website updated ' + timeStr(p.lastPush) + '. Visitors can\'t request these dates.' };
+  if (p.pending) return { cls: '', text: 'Updating the website…' };
+  return { cls: '', text: '' };
+}
+
+function bookingsInRange(b) {
+  return state.bookings.filter(function (x) {
+    return x.status !== 'Declined' && x.preferredDate >= b.start && x.preferredDate <= b.end;
+  }).length;
+}
+
+function renderBlackoutCard(card, app) {
+  if (!card) return;
+  var today = todayStr();
+  var upcoming = state.blackouts.filter(function (b) { return b.end >= today; });
+  var pastCount = state.blackouts.length - upcoming.length;
+  var push = blackoutPushText(state.blackoutPush);
+
+  card.innerHTML =
+    '<h3>Blackout dates</h3>' +
+    '<p class="muted small">Vacations, holidays, or any day you\'re not available. The website\'s booking form ' +
+    'shows these dates as unavailable and won\'t accept requests for them. Notes stay on this computer.</p>' +
+    (upcoming.length ? '<ul class="list">' + upcoming.map(function (b) {
+      var clash = bookingsInRange(b);
+      return '<li><span class="pill off">Off</span><span class="grow"><span class="title">' + esc(rangeLabel(b)) + '</span>' +
+        (b.note ? '<br><span class="muted small">' + esc(b.note) + '</span>' : '') +
+        (clash ? '<br><span class="small warn">' + clash + ' booking' + (clash === 1 ? '' : 's') +
+          ' already on these dates.</span>' : '') +
+        '</span><button type="button" class="btn outline small" data-remove="' + esc(b.id) + '">Remove</button></li>';
+    }).join('') + '</ul>' : '<p class="empty">No upcoming blackout dates.</p>') +
+    (pastCount ? '<p class="muted small">' + pastCount + ' past blackout' + (pastCount === 1 ? '' : 's') + ' hidden.</p>' : '') +
+    '<form id="blackout-form" class="add-row blackout-form">' +
+    '<div class="field"><label for="bo-start">From</label><input type="date" id="bo-start" required min="' + today + '" value="' +
+      esc(state.selectedDate >= today ? state.selectedDate : today) + '"></div>' +
+    '<div class="field"><label for="bo-end">To <span class="hint">(optional)</span></label><input type="date" id="bo-end" min="' + today + '"></div>' +
+    '<div class="field grow"><label for="bo-note">Note <span class="hint">(private)</span></label><input id="bo-note" maxlength="200" placeholder="e.g. Family vacation"></div>' +
+    '<button type="submit" class="btn">Add blackout</button></form>' +
+    (push.text ? '<p class="status-msg ' + push.cls + '" id="bo-status">' + esc(push.text) +
+      (state.blackoutPush && state.blackoutPush.lastError ? ' <button type="button" class="btn outline small" id="bo-retry">Try again</button>' : '') +
+      '</p>' : '<p class="status-msg" id="bo-status"></p>');
+
+  function done(r) { setBlackouts(r); renderCalendar(app); }
+  function fail(e) {
+    var el = document.getElementById('bo-status');
+    el.textContent = e.message; el.className = 'status-msg error';
+  }
+
+  document.getElementById('bo-start').addEventListener('change', function (e) {
+    document.getElementById('bo-end').min = e.target.value || today;
+  });
+  document.getElementById('blackout-form').addEventListener('submit', function (e) {
+    e.preventDefault();
+    var start = document.getElementById('bo-start').value;
+    var end = document.getElementById('bo-end').value || start;
+    var el = document.getElementById('bo-status');
+    el.textContent = 'Saving and updating the website…'; el.className = 'status-msg';
+    api('/api/blackouts', 'POST', { start: start, end: end, note: document.getElementById('bo-note').value })
+      .then(function (r) { done(r); toast('Blackout added: ' + rangeLabel({ start: start, end: end })); })
+      .catch(fail);
+  });
+  card.querySelectorAll('[data-remove]').forEach(function (btn) {
+    btn.addEventListener('click', function () {
+      api('/api/blackouts/' + encodeURIComponent(btn.getAttribute('data-remove')), 'DELETE')
+        .then(function (r) { done(r); toast('Blackout removed'); })
+        .catch(fail);
+    });
+  });
+  var retry = document.getElementById('bo-retry');
+  if (retry) retry.addEventListener('click', function () {
+    api('/api/blackouts/push', 'POST').then(done).catch(fail);
   });
 }
 
