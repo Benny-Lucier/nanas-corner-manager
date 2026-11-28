@@ -157,6 +157,50 @@ function setActive(name) {
 window.addEventListener('hashchange', route);
 
 // ---------------------------------------------------------------------------
+// Version and updates (desktop app only; the plain server has no window.ncmApp)
+// ---------------------------------------------------------------------------
+
+function setupUpdates() {
+  var box = document.getElementById('app-version');
+  if (!box || !window.ncmApp) return;
+  var info = null;
+
+  function draw(status) {
+    if (!info) return;
+    var s = status || { state: 'idle' };
+    var text = 'Version ' + info.version;
+    var showButton = info.updates;
+    var buttonText = 'Check for updates';
+    if (s.state === 'checking') { text += ' · Checking for updates…'; showButton = false; }
+    else if (s.state === 'downloading') { text += ' · Downloading version ' + s.version + '… ' + (s.percent || 0) + '%'; showButton = false; }
+    else if (s.state === 'installing') { text += ' · Installing version ' + s.version + '. The app will reopen in a moment.'; showButton = false; }
+    else if (s.state === 'available') { text += ' · Version ' + s.version + ' is available'; buttonText = 'Update'; }
+    else if (s.state === 'current') { text += ' · Up to date'; }
+    else if (s.state === 'error') { text += ' · Update check failed'; buttonText = 'Try again'; }
+
+    box.textContent = text + (showButton ? ' · ' : '');
+    if (showButton) {
+      var b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'btn linklike';
+      b.textContent = buttonText;
+      b.addEventListener('click', function () { window.ncmApp.checkForUpdates(); });
+      box.appendChild(b);
+    }
+    box.hidden = false;
+  }
+
+  window.ncmApp.info().then(function (i) {
+    if (!i) return;
+    info = i;
+    return window.ncmApp.updateStatus().then(draw);
+  }).catch(function () {});
+  window.ncmApp.onUpdateStatus(draw);
+}
+
+setupUpdates();
+
+// ---------------------------------------------------------------------------
 // Calendar view
 // ---------------------------------------------------------------------------
 

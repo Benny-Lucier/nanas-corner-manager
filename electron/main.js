@@ -10,6 +10,7 @@
 const { app, BrowserWindow, Menu, dialog, shell } = require('electron');
 const path = require('path');
 const fs = require('fs');
+const { initUpdates } = require('./updater');
 
 const DATA_DIR = path.join(app.getPath('documents'), "Nana's Corner Manager");
 
@@ -44,8 +45,14 @@ async function createWindow() {
     icon: path.join(__dirname, 'icon.png'),
     backgroundColor: '#f7f4ec',
     show: false,
-    webPreferences: { contextIsolation: true, sandbox: true, nodeIntegration: false },
+    webPreferences: {
+      contextIsolation: true,
+      sandbox: true,
+      nodeIntegration: false,
+      preload: path.join(__dirname, 'preload.js'),
+    },
   });
+  initUpdates(() => win, appUrl);
   win.once('ready-to-show', () => { win.maximize(); win.show(); });
 
   // Links to websites and email addresses open in your normal browser / mail app.

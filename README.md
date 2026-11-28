@@ -28,6 +28,9 @@ no monthly fee.
   Manage blackout dates from one computer: the app's list replaces what the
   website has.
 - **CSV import:** bring in bookings from a CSV file by hand, if you prefer.
+- **Updates itself:** when a new version comes out, the app asks whether to
+  update. Click **Update now** and it downloads, installs and reopens by
+  itself.
 
 ## Install (Windows)
 
@@ -44,8 +47,12 @@ No other software is needed.
 4. From now on, open it with the **Nana's Corner Manager** shortcut on your
    desktop or in the Start menu. Close the window to quit.
 
-**Updating:** download and run the newer installer from the releases page.
-Your data is kept.
+**Updating:** the app checks for a new version when it opens and every few
+hours. When there is one, it asks first: click **Update now** and the app
+closes, installs the update and reopens in about a minute, or click **Later**.
+To check yourself, click **Check for updates** at the bottom of any page.
+Your data is kept either way. (Version 1.2.0 and older can't update
+themselves: install 1.3.0 or newer once from the releases page.)
 
 **Uninstalling:** Windows **Settings → Apps → Installed apps → Nana's Corner
 Manager → Uninstall**. Your data folder is left in place.
@@ -111,6 +118,10 @@ passcode**, paste it into Script Properties, and deploy a new version.
 version without blackout dates"**: paste the latest `Code.gs` into Apps Script
 and deploy a new version.
 
+**"Update check failed"** at the bottom of the page: usually no internet
+connection. Click **Try again**, or download the newest installer from the
+[releases page](https://github.com/Benny-Lucier/nanas-corner-manager/releases/latest).
+
 **Fonts look plain**: the app loads its fonts from Google Fonts. Without
 internet it uses your computer's default fonts; everything still works.
 
@@ -161,8 +172,13 @@ as New. Rows with no Name or no usable Preferred date are skipped.
 
 1. Bump `version` in `package.json`.
 2. `npm run dist`
-3. Create a GitHub release and attach `dist/NanasCornerManager-Setup-<version>.exe`:
+3. Create a GitHub release with the installer **and** `latest.yml` and the
+   `.blockmap`. Installed apps read `latest.yml` to find updates, so a release
+   without it isn't offered to anyone:
 
    ```sh
-   gh release create v<version> dist/NanasCornerManager-Setup-<version>.exe --title "v<version>" --notes "What changed"
+   gh release create v<version> dist/NanasCornerManager-Setup-<version>.exe dist/NanasCornerManager-Setup-<version>.exe.blockmap dist/latest.yml --title "v<version>" --notes "What changed"
    ```
+
+   The release notes are shown in the app's update popup, so write them for
+   the people using the app. Don't mark it as a draft or pre-release.
